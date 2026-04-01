@@ -1,20 +1,33 @@
 #!/usr/bin/env python3
-"""Minimal HTTP server: serves playground.html and a /token endpoint."""
+"""API server: /token and /suggest endpoints. Serves web/dist/ for production."""
 
 import http.server
 import json
 import os
-import ssl
 import time
 import hmac
 import hashlib
 import base64
+import urllib.request
+import urllib.error
 
 API_KEY = "devkey"
 API_SECRET = "devsecretdevsecretdevsecretdevsecretdevsecret"
 ROOM = "italian-tutor"
 IDENTITY = "student"
-PORT = 8880  # We'll use a different port
+LLM_URL = "http://localhost:8080/v1/chat/completions"
+
+SUGGEST_SYSTEM_PROMPT = """\
+You are a helper for an Italian language tutor app. Given recent conversation \
+between a student and their Italian tutor Marco, suggest exactly 4 phrases the \
+student could say next to continue the conversation naturally.
+
+Return ONLY a JSON array of objects with "italian" and "english" keys. \
+No markdown, no explanation. Example:
+[{"italian":"Come si dice ...?","english":"How do you say ...?"}]\
+"""
+
+WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web", "dist")
 
 
 def make_jwt(api_key, api_secret, identity, room, ttl=86400):
@@ -37,24 +50,93 @@ def make_jwt(api_key, api_secret, identity, room, ttl=86400):
     return (sig_input + b"." + sig).decode()
 
 
+def get_suggestions(messages):
+    """Call the LLM to generate suggested phrases based on conversation context."""
+    llm_messages = [{"role": "system", "content": SUGGEST_SYSTEM_PROMPT}]
+    for m in messages[-6:]:
+        llm_messages.append({"role": m.get("role", "user"), "content": m.get("content", "")})
+    llm_messages.append({"role": "user", "content": "Suggest 4 phrases the student could say next."})
+
+    body = json.dumps({
+        "model": "qwen3.5-35b-a3b",
+        "messages": llm_messages,
+        "temperature": 0.8,
+        "max_tokens": 2000,
+        "chat_template_kwargs": {"enable_thinking": False},
+    }).encode()
+
+    req = urllib.request.Request(
+        LLM_URL,
+        data=body,
+        headers={"Content-Type": "application/json"},
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            data = json.loads(resp.read())
+            content = data["choices"][0]["message"]["content"]
+            # Parse JSON from the response, handling potential markdown wrapping
+            content = content.strip()
+            if content.startswith("```"):
+                content = content.split("\n", 1)[1].rsplit("```", 1)[0].strip()
+            return json.loads(content)
+    except Exception as e:
+        print(f"LLM suggestion error: {e}")
+        return []
+
+
 class Handler(http.server.SimpleHTTPRequestHandler):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=WEB_DIR, **kwargs)
+
     def do_GET(self):
         if self.path == "/token":
             token = make_jwt(API_KEY, API_SECRET, IDENTITY, ROOM)
             self.send_response(200)
             self.send_header("Content-Type", "text/plain")
+            self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
             self.wfile.write(token.encode())
-        elif self.path == "/" or self.path == "/index.html":
-            self.path = "/playground.html"
-            super().do_GET()
         else:
+            # Serve static files from web/dist/, fallback to index.html for SPA routing
+            path = self.path.split("?")[0]
+            file_path = os.path.join(WEB_DIR, path.lstrip("/"))
+            if not os.path.isfile(file_path) and not os.path.splitext(path)[1]:
+                self.path = "/index.html"
             super().do_GET()
+
+    def do_POST(self):
+        if self.path == "/suggest":
+            content_len = int(self.headers.get("Content-Length", 0))
+            body = json.loads(self.rfile.read(content_len)) if content_len else {}
+            messages = body.get("messages", [])
+
+            suggestions = get_suggestions(messages)
+
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(json.dumps(suggestions).encode())
+        else:
+            self.send_response(404)
+            self.end_headers()
+
+    def do_OPTIONS(self):
+        self.send_response(200)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.end_headers()
+
+    def log_message(self, format, *args):
+        if "/suggest" in str(args) or "/token" in str(args):
+            super().log_message(format, *args)
 
 
 if __name__ == "__main__":
-    PORT = 3001  # Internal port; Caddy proxies :3000 (TLS) -> :3001
+    PORT = 3001
     server = http.server.HTTPServer(("127.0.0.1", PORT), Handler)
-    print(f"Playground backend on http://127.0.0.1:{PORT}")
-    print("Access via Caddy at https://100.96.163.55:3000")
+    print(f"API server on http://127.0.0.1:{PORT}")
+    print(f"Serving static files from {WEB_DIR}")
     server.serve_forever()
