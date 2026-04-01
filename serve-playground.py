@@ -17,6 +17,12 @@ ROOM = "italian-tutor"
 IDENTITY = "student"
 LLM_URL = "http://localhost:8080/v1/chat/completions"
 
+TRANSLATE_SYSTEM_PROMPT = """\
+You are a translation assistant. Translate the following Italian text into \
+natural English. Return ONLY the English translation, nothing else. \
+No quotes, no explanation, no markdown.\
+"""
+
 SUGGEST_SYSTEM_PROMPT = """\
 You are a helper for an Italian language tutor app. Given recent conversation \
 between a student and their Italian tutor Marco, suggest exactly 4 phrases the \
@@ -85,6 +91,34 @@ def get_suggestions(messages):
         return []
 
 
+def get_translation(text):
+    """Call the LLM to translate Italian text to English."""
+    body = json.dumps({
+        "model": "qwen3.5-35b-a3b",
+        "messages": [
+            {"role": "system", "content": TRANSLATE_SYSTEM_PROMPT},
+            {"role": "user", "content": text},
+        ],
+        "temperature": 0.3,
+        "max_tokens": 1000,
+        "chat_template_kwargs": {"enable_thinking": False},
+    }).encode()
+
+    req = urllib.request.Request(
+        LLM_URL,
+        data=body,
+        headers={"Content-Type": "application/json"},
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = json.loads(resp.read())
+            return data["choices"][0]["message"]["content"].strip()
+    except Exception as e:
+        print(f"LLM translation error: {e}")
+        return None
+
+
 class Handler(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=WEB_DIR, **kwargs)
@@ -106,11 +140,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             super().do_GET()
 
     def do_POST(self):
-        if self.path == "/suggest":
-            content_len = int(self.headers.get("Content-Length", 0))
-            body = json.loads(self.rfile.read(content_len)) if content_len else {}
-            messages = body.get("messages", [])
+        content_len = int(self.headers.get("Content-Length", 0))
+        body = json.loads(self.rfile.read(content_len)) if content_len else {}
 
+        if self.path == "/suggest":
+            messages = body.get("messages", [])
             suggestions = get_suggestions(messages)
 
             self.send_response(200)
@@ -118,6 +152,17 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
             self.wfile.write(json.dumps(suggestions).encode())
+
+        elif self.path == "/translate":
+            text = body.get("text", "")
+            translation = get_translation(text) if text else None
+
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(json.dumps({"translation": translation}).encode())
+
         else:
             self.send_response(404)
             self.end_headers()
@@ -130,7 +175,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
 
     def log_message(self, format, *args):
-        if "/suggest" in str(args) or "/token" in str(args):
+        if any(p in str(args) for p in ("/suggest", "/token", "/translate")):
             super().log_message(format, *args)
 
 

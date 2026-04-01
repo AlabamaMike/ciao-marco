@@ -10,13 +10,6 @@ a warm Italian evening — not a medical device or a SaaS dashboard.
 - The shadcn default light theme is BANNED. Set dark mode in globals.css
   and tailwind config.
 
-### Specific fixes needed
-- Background must NOT be white. Use the dark base color.
-- All text must have sufficient contrast against its background.
-- The aura/audio visualizer should use warm accent colors, not default blue.
-- Chat transcript text should be clearly readable, not gray-on-white.
-- Control bar should have visible borders or background differentiation.
-
 ### shadcn theming
 Override CSS variables in globals.css:
 ```css

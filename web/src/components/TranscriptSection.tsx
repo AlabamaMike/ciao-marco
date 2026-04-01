@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AgentState } from '@livekit/components-react';
 
 export interface TranscriptMessage {
@@ -16,14 +16,50 @@ interface TranscriptSectionProps {
 
 export function TranscriptSection({ agentState, messages }: TranscriptSectionProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const [translation, setTranslation] = useState<string | null>(null);
+  const [translatingId, setTranslatingId] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
 
   useEffect(() => {
     if (scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
-  }, [messages]);
+  }, [messages, translation]);
 
+  // Clear translation when Marco sends a new message
   const visibleMessages = messages.filter((m) => m.text.trim());
+  const lastAgentMsg = [...visibleMessages].reverse().find((m) => m.isAgent && m.isFinal);
+
+  useEffect(() => {
+    if (lastAgentMsg && lastAgentMsg.id !== translatingId) {
+      setTranslation(null);
+      setTranslatingId(null);
+    }
+  }, [lastAgentMsg?.id]);
+
+  const handleTranslate = useCallback(async () => {
+    if (!lastAgentMsg || loading) return;
+
+    setLoading(true);
+    setTranslatingId(lastAgentMsg.id);
+    try {
+      const resp = await fetch('/translate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: lastAgentMsg.text }),
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        if (data.translation) {
+          setTranslation(data.translation);
+        }
+      }
+    } catch (e) {
+      console.error('Translation failed:', e);
+    } finally {
+      setLoading(false);
+    }
+  }, [lastAgentMsg, loading]);
 
   return (
     <div className="w-[340px] flex flex-col min-h-0 border-r border-border/30 bg-card/30">
@@ -49,22 +85,50 @@ export function TranscriptSection({ agentState, messages }: TranscriptSectionPro
           </div>
         )}
 
-        {visibleMessages.map((msg) => (
-          <div key={msg.id} className={`flex flex-col gap-1 ${msg.isAgent ? '' : 'items-end'}`}>
-            <span className="text-[10px] font-semibold uppercase tracking-widest text-muted-foreground/40 px-1">
-              {msg.isAgent ? 'Marco' : 'You'}
-            </span>
-            <div
-              className={`px-3.5 py-2.5 rounded-2xl text-[13px] leading-relaxed max-w-[88%] transition-opacity ${
-                msg.isAgent
-                  ? 'bg-primary/10 text-primary/90 rounded-tl-md'
-                  : 'bg-secondary text-secondary-foreground rounded-tr-md'
-              } ${!msg.isFinal ? 'opacity-50' : 'opacity-100'}`}
-            >
-              {msg.text}
+        {visibleMessages.map((msg) => {
+          const isLastAgent = lastAgentMsg?.id === msg.id;
+          return (
+            <div key={msg.id} className={`flex flex-col gap-1 ${msg.isAgent ? '' : 'items-end'}`}>
+              <span className="text-[10px] font-semibold uppercase tracking-widest text-muted-foreground/40 px-1">
+                {msg.isAgent ? 'Marco' : 'You'}
+              </span>
+              <div
+                className={`px-3.5 py-2.5 rounded-2xl text-[13px] leading-relaxed max-w-[88%] transition-opacity ${
+                  msg.isAgent
+                    ? 'bg-primary/10 text-primary/90 rounded-tl-md'
+                    : 'bg-secondary text-secondary-foreground rounded-tr-md'
+                } ${!msg.isFinal ? 'opacity-50' : 'opacity-100'}`}
+              >
+                {msg.text}
+              </div>
+              {/* Translation for the latest agent message */}
+              {isLastAgent && msg.isFinal && (
+                <>
+                  {translation && translatingId === msg.id ? (
+                    <div className="px-3.5 py-2 rounded-xl text-[12px] leading-relaxed max-w-[88%] bg-muted/40 text-muted-foreground border border-border/20">
+                      {translation}
+                    </div>
+                  ) : (
+                    <button
+                      onClick={handleTranslate}
+                      disabled={loading}
+                      className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] text-muted-foreground/50 hover:text-primary/70 hover:bg-primary/5 transition-colors w-fit cursor-pointer disabled:opacity-50"
+                    >
+                      {loading ? (
+                        <div className="w-3 h-3 border-[1.5px] border-muted-foreground/20 border-t-primary/60 rounded-full animate-spin" />
+                      ) : (
+                        <svg className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+                          <path d="M10.5 21l5.25-11.25L21 21m-9-3h7.5M3 5.621a48.474 48.474 0 016-.371m0 0c1.12 0 2.233.038 3.334.114M9 5.25V3m3.334 2.364V3M3 11.25h4.5m0 0a14.842 14.842 0 014.278 6.153M7.5 11.25a14.841 14.841 0 01-1.635-3.068M12.75 11.25h4.5" />
+                        </svg>
+                      )}
+                      Translate
+                    </button>
+                  )}
+                </>
+              )}
             </div>
-          </div>
-        ))}
+          );
+        })}
 
         {agentState === 'thinking' && (
           <div className="flex flex-col gap-1">
