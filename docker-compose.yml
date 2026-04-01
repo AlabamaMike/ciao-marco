@@ -1,0 +1,102 @@
+services:
+
+  # --- LiveKit Server ---
+  livekit:
+    image: livekit/livekit-server:latest
+    container_name: italian-tutor-livekit
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./livekit/livekit.yaml:/etc/livekit.yaml
+    command: --config /etc/livekit.yaml
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:7880"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # --- Kokoro TTS ---
+  # OpenAI-compatible TTS with Italian voice support.
+  # CPU image — leaves GPU free for LLM.
+  # Web UI available at http://localhost:8880/web for voice testing.
+  kokoro:
+    image: ghcr.io/remsky/kokoro-fastapi-cpu:v0.2.2
+    container_name: italian-tutor-kokoro
+    restart: unless-stopped
+    ports:
+      - "${KOKORO_HOST_PORT:-8880}:8880"
+    environment:
+      - DEVICE=cpu
+    networks:
+      - tutor-net
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8880/health"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
+  # --- Whisper STT ---
+  # OpenAI-compatible speech-to-text using faster-whisper.
+  # Large-v3 model for best Italian accuracy.
+  # First boot downloads ~3 GB of model weights (cached in volume).
+  whisper:
+    image: fedirz/faster-whisper-server:latest-cpu
+    container_name: italian-tutor-whisper
+    restart: unless-stopped
+    ports:
+      - "${WHISPER_HOST_PORT:-8090}:8000"
+    environment:
+      - WHISPER__MODEL=Systran/faster-whisper-large-v3
+      - WHISPER__DEVICE=cpu
+      - WHISPER__COMPUTE_TYPE=int8
+    volumes:
+      - whisper-models:/root/.cache
+    networks:
+      - tutor-net
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/health')\""]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
+
+  # --- LiveKit Voice Agent ---
+  agent:
+    build:
+      context: ./livekit_agent
+      dockerfile: Dockerfile
+    container_name: italian-tutor-agent
+    restart: unless-stopped
+    depends_on:
+      kokoro:
+        condition: service_healthy
+      whisper:
+        condition: service_healthy
+    environment:
+      - LIVEKIT_URL=ws://host.docker.internal:7880
+      - LIVEKIT_API_KEY=${LIVEKIT_API_KEY}
+      - LIVEKIT_API_SECRET=${LIVEKIT_API_SECRET}
+      - LLM_BASE_URL=${LLM_BASE_URL:-http://host.docker.internal:8080/v1}
+      - LLM_MODEL=${LLM_MODEL:-qwen3.5-35b-a3b}
+      - LLM_API_KEY=${LLM_API_KEY:-not-needed}
+      - STT_BASE_URL=http://whisper:8000/v1
+      - STT_MODEL=${STT_MODEL:-Systran/faster-whisper-large-v3}
+      - STT_LANGUAGE=${STT_LANGUAGE:-it}
+      - TTS_BASE_URL=http://kokoro:8880/v1
+      - TTS_MODEL=${TTS_MODEL:-kokoro}
+      - TTS_VOICE=${TTS_VOICE:-if_sara}
+      - TTS_API_KEY=${TTS_API_KEY:-not-needed}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - tutor-net
+
+volumes:
+  whisper-models:
+    name: italian-tutor-whisper-models
+
+networks:
+  tutor-net:
+    name: italian-tutor-net
+    driver: bridge

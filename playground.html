@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Italian Tutor - Marco</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: system-ui, sans-serif; background: #1a1a2e; color: #eee; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100vh; }
+    h1 { margin-bottom: 8px; font-size: 2rem; }
+    .subtitle { color: #888; margin-bottom: 32px; }
+    #controls { display: flex; gap: 16px; margin-bottom: 24px; }
+    button { padding: 14px 32px; font-size: 1.1rem; border: none; border-radius: 8px; cursor: pointer; transition: all 0.2s; }
+    #connectBtn { background: #4CAF50; color: white; }
+    #connectBtn:hover { background: #45a049; }
+    #connectBtn:disabled { background: #555; cursor: not-allowed; }
+    #disconnectBtn { background: #f44336; color: white; display: none; }
+    #disconnectBtn:hover { background: #d32f2f; }
+    #status { padding: 12px 24px; border-radius: 8px; background: #16213e; margin-bottom: 16px; min-width: 300px; text-align: center; }
+    #transcript { width: 90%; max-width: 600px; max-height: 400px; overflow-y: auto; background: #16213e; border-radius: 8px; padding: 16px; }
+    .msg { padding: 8px 0; border-bottom: 1px solid #2a2a4a; }
+    .msg.user { color: #81d4fa; }
+    .msg.agent { color: #a5d6a7; }
+    .label { font-weight: bold; font-size: 0.85rem; text-transform: uppercase; margin-bottom: 2px; }
+  </style>
+</head>
+<body>
+  <h1>Ciao, Marco!</h1>
+  <p class="subtitle">Italian Voice Tutor</p>
+  <div id="status">Click Connect to start</div>
+  <div id="controls">
+    <button id="connectBtn" onclick="connect()">Connect</button>
+    <button id="disconnectBtn" onclick="disconnect()">Disconnect</button>
+  </div>
+  <div id="transcript"></div>
+
+  <script type="module">
+    import { Room, RoomEvent, Track } from 'https://cdn.jsdelivr.net/npm/livekit-client@2/dist/livekit-client.esm.mjs';
+
+    const LIVEKIT_URL = `wss://${window.location.hostname}:8443`;
+    let room = null;
+
+    async function getToken() {
+      // Generate token server-side or use a pre-generated one
+      // For simplicity, we'll use the token endpoint approach
+      const resp = await fetch('/token');
+      if (resp.ok) return resp.text();
+      // Fallback: prompt user
+      return prompt('Enter your LiveKit room token:');
+    }
+
+    window.connect = async function() {
+      const statusEl = document.getElementById('status');
+      const connectBtn = document.getElementById('connectBtn');
+      const disconnectBtn = document.getElementById('disconnectBtn');
+
+      try {
+        statusEl.textContent = 'Connecting...';
+        connectBtn.disabled = true;
+
+        room = new Room();
+
+        room.on(RoomEvent.Connected, () => {
+          statusEl.textContent = 'Connected! Speak Italian to Marco...';
+          statusEl.style.background = '#1b5e20';
+          disconnectBtn.style.display = 'inline-block';
+        });
+
+        room.on(RoomEvent.Disconnected, () => {
+          statusEl.textContent = 'Disconnected';
+          statusEl.style.background = '#16213e';
+          connectBtn.disabled = false;
+          disconnectBtn.style.display = 'none';
+        });
+
+        room.on(RoomEvent.TrackSubscribed, (track, pub, participant) => {
+          if (track.kind === Track.Kind.Audio) {
+            const el = track.attach();
+            document.body.appendChild(el);
+          }
+        });
+
+        room.on(RoomEvent.TranscriptionReceived, (segments, participant) => {
+          const transcriptEl = document.getElementById('transcript');
+          for (const seg of segments) {
+            if (!seg.final) continue;
+            const isAgent = participant?.identity !== 'student';
+            const div = document.createElement('div');
+            div.className = `msg ${isAgent ? 'agent' : 'user'}`;
+            const label = document.createElement('div');
+            label.className = 'label';
+            label.textContent = isAgent ? 'Marco' : 'You';
+            div.appendChild(label);
+            div.appendChild(document.createTextNode(seg.text));
+            transcriptEl.appendChild(div);
+            transcriptEl.scrollTop = transcriptEl.scrollHeight;
+          }
+        });
+
+        const token = await getToken();
+        if (!token) { statusEl.textContent = 'No token provided'; connectBtn.disabled = false; return; }
+
+        await room.connect(LIVEKIT_URL, token);
+        await room.localParticipant.setMicrophoneEnabled(true);
+
+      } catch (e) {
+        statusEl.textContent = `Error: ${e.message}`;
+        statusEl.style.background = '#b71c1c';
+        connectBtn.disabled = false;
+        console.error(e);
+      }
+    };
+
+    window.disconnect = function() {
+      if (room) { room.disconnect(); room = null; }
+    };
+  </script>
+</body>
+</html>

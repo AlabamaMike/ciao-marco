@@ -1,0 +1,22 @@
+{
+	auto_https off
+}
+
+:3000 {
+	tls /home/goose/dev/ciao-marco/cert.pem /home/goose/dev/ciao-marco/key.pem
+
+	# Playground static files + token endpoint
+	handle /token {
+		reverse_proxy localhost:3001
+	}
+	handle {
+		reverse_proxy localhost:3001
+	}
+}
+
+:7443 {
+	tls /home/goose/dev/ciao-marco/cert.pem /home/goose/dev/ciao-marco/key.pem
+
+	# Reverse proxy to LiveKit (WebSocket + HTTP)
+	reverse_proxy localhost:7880
+}

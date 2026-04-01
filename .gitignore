@@ -1,0 +1,10 @@
+.env
+.env.local
+*.pem
+*.pyc
+__pycache__/
+.venv/
+node_modules/
+.next/
+*.egg-info/
+dist/
